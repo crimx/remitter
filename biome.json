@@ -12,7 +12,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!!CHANGELOG.md"]
+    "includes": ["**", "!!**/*.svg", "!!CHANGELOG.md"]
   },
   "formatter": {
     "indentStyle": "space",
