@@ -8,15 +8,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout 🛎️
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - name: Setup Node.js 🟢
+        uses: actions/setup-node@v6
         with:
           node-version: lts/*
           cache: npm
 
       - name: Install dependencies 📦
         run: npm ci
+        env:
+          npm_config_audit: "false"
+          npm_config_fund: "false"
+          npm_config_loglevel: "error"
 
       - name: Lint 🧹
         run: |

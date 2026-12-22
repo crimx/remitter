@@ -11,9 +11,7 @@ updates:
     schedule:
       interval: "monthly"
     groups:
-      dev-dependencies:
-        patterns:
-          - "*"
-      dependencies:
-        patterns:
-          - "*"
+      dev-deps:
+        dependency-type: "development"
+      prod-deps:
+        dependency-type: "production"
