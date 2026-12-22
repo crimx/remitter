@@ -18,12 +18,7 @@ export type EventReceiver<TConfig = any> = Omit<Remitter<TConfig>, "emit" | "rem
 const STARTING = /* @__PURE__ */ Symbol();
 
 type RelayDisposerState =
-  | 1
-  | null
-  | Promise<RemitterDisposer | undefined | void>
-  | RemitterDisposer
-  | typeof STARTING
-  | undefined;
+  1 | null | Promise<RemitterDisposer | undefined | void> | RemitterDisposer | typeof STARTING | undefined;
 
 interface RelayListener<TConfig = any> {
   /** event name */

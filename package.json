@@ -47,12 +47,12 @@
     "@wopjs/disposable": "<=1"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
-    "@types/node": "^26.6.11",
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",
     "@wopjs/gzip-size": "^0.1.5",
-    "commit-and-tag-version": "^13.5.0",
-    "tsdown": "^0.23.7",
+    "commit-and-tag-version": "^13.6.1",
+    "tsdown": "^0.23.11",
     "typedoc": "^0.28.20",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vitest": "^5.0.2"
