@@ -44,8 +44,7 @@
     "release": "commit-and-tag-version"
   },
   "dependencies": {
-    "@wopjs/disposable": "<=1",
-    "adaptive-set": "<=1"
+    "@wopjs/disposable": "<=1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",

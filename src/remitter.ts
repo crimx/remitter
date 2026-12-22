@@ -1,5 +1,4 @@
 import { abortable } from "@wopjs/disposable";
-import { type AdaptiveSet, add, remove, size } from "adaptive-set";
 
 import { ANY_EVENT, ERROR_EVENT } from "./constants";
 import type {
@@ -13,56 +12,125 @@ import type {
   RemitterListener,
   RemitterListenerInternal,
 } from "./interface";
-import { isPromise } from "./utils";
 
 export type EventReceiver<TConfig = any> = Omit<Remitter<TConfig>, "emit" | "remit" | "remitAny">;
+
+const STARTING = /* @__PURE__ */ Symbol();
+
+type RelayDisposerState =
+  | 1
+  | null
+  | Promise<RemitterDisposer | undefined | void>
+  | RemitterDisposer
+  | typeof STARTING
+  | undefined;
 
 interface RelayListener<TConfig = any> {
   /** event name */
   readonly e: AllRemitterEventNames<TConfig>;
-  /** disposer */
-  d?: null | Promise<RemitterDisposer | undefined> | RemitterDisposer | undefined;
-  /** start */
-  readonly s: (remitter: Remitter<TConfig>) => RemitterDisposer;
+  /** disposer or lifecycle sentinel */
+  d?: RelayDisposerState;
+  /** start callback (cleared when removed/disposed) */
+  s?: (remitter: Remitter<TConfig>) => RemitterDisposer;
+}
+
+interface EventMap {
+  [key: PropertyKey]: Sub | undefined;
+}
+
+interface RemitterInternal {
+  _u(sub: Sub): boolean;
+  _ter(): void;
+}
+
+const Events = /* @__PURE__ */ (() => {
+  function Events(this: EventMap) {}
+  Events.prototype = Object.create(null);
+  return Events as unknown as new () => EventMap;
+})();
+
+const isPromise = (value: unknown): value is Promise<any> => typeof (value as any)?.then === "function";
+
+class Sub {
+  /** prev node (on head, points to tail) */
+  public p: Sub | undefined;
+  /** next node */
+  public n: Sub | undefined;
+  /** abortable disposer for `once` listeners */
+  public d: RemitterDisposer | undefined;
+
+  public constructor(
+    /** owning remitter (cleared when disposed) */
+    public r: RemitterInternal | undefined,
+    /** event name */
+    public readonly e: PropertyKey,
+    /** listener callback (cleared when disposed) */
+    public f: Fn | undefined,
+    /** monotonic registration version */
+    public readonly v: number,
+  ) {
+    this.p = this;
+    this.n = this.d = undefined;
+  }
+
+  public dispose(): void {
+    const r = this.r;
+    if (r && r._u(this)) {
+      r._ter();
+    }
+  }
 }
 
 export class Remitter<TConfig = any> {
-  /**
-   * @internal
-   * listeners
-   */
-  private _l?: Map<AllRemitterEventNames<TConfig>, AdaptiveSet<Fn>>;
-
-  /**
-   * @internal
-   * once listeners
-   */
-  private _ol?: WeakMap<RemitterListenerInternal<TConfig, any>, RemitterListenerInternal<TConfig, any>>;
-
-  /**
-   * @internal
-   * relay listeners
-   */
-  private _rl?: AdaptiveSet<RelayListener<TConfig>>;
+  /** @internal */
+  private _l?: EventMap;
+  /** @internal */
+  private _c = 0;
+  /** @internal */
+  private _k = 0;
+  /** @internal */
+  private _v = 0;
+  /** @internal */
+  private _ec = 0;
+  /** @internal */
+  private _dead?: Sub;
+  /** @internal */
+  private _rl?: RelayListener<TConfig>[];
 
   /**
    * Remove all listeners from the eventName or all events.
    * @param eventName Optional eventName to clear.
    */
   public clear<TEventName extends RemitterEventNames<TConfig>>(eventName?: TEventName): void;
-  /**
-   * @internal
-   */
+  /** @internal */
   public clear<TEventName extends AllRemitterEventNames<TConfig>>(eventName?: TEventName): void;
   public clear<TEventName extends AllRemitterEventNames<TConfig>>(eventName?: TEventName): void {
-    if (this._l) {
-      if (eventName) {
-        this._l.delete(eventName);
-      } else {
-        this._l = undefined;
-      }
-      this._ter();
+    const l = this._l;
+    if (!l) {
+      return;
     }
+    if (eventName !== undefined) {
+      const head = l[eventName];
+      if (!head) {
+        return;
+      }
+      this._del(eventName);
+      this._drop(head);
+    } else {
+      this._l = undefined;
+      this._k = 0;
+      if (!this._c) {
+        return;
+      }
+      this._c = 0;
+      for (const k of Reflect.ownKeys(l)) {
+        const head = l[k];
+        if (head) {
+          this._drop(head);
+        }
+      }
+    }
+    this._ter();
   }
 
   /**
@@ -80,8 +148,15 @@ export class Remitter<TConfig = any> {
   }
 
   public dispose(): void {
-    this.clear();
+    const rl = this._rl;
     this._rl = undefined;
+    this.clear();
+    if (rl) {
+      for (const r of rl) {
+        r.s = undefined;
+        this._er(r);
+      }
+    }
   }
 
   /**
@@ -99,9 +174,18 @@ export class Remitter<TConfig = any> {
    * Emit an event with payload to `eventName` listeners.
    */
   public emit<TEventName extends RemitterEventNames<TConfig>>(event: TEventName, data?: TConfig[TEventName]): void {
-    this._m(event, data);
-    if (event !== ANY_EVENT) {
-      this._m(ANY_EVENT, { data, event });
+    const l = this._l;
+    if (l) {
+      const head = l[event];
+      if (head) {
+        this._m(head, data);
+      }
+      if (event !== ANY_EVENT) {
+        const anyHead = this._l?.[ANY_EVENT];
+        if (anyHead) {
+          this._m(anyHead, { data, event });
+        }
+      }
     }
   }
 
@@ -111,14 +195,10 @@ export class Remitter<TConfig = any> {
    * @returns `true` if the eventName has any listener, `false` otherwise. If no eventName is provided, returns `true` if the Remitter has any listener.
    */
   public has<TEventName extends RemitterEventNames<TConfig>>(eventName?: TEventName): boolean;
-
-  /**
-   * @internal
-   */
+  /** @internal */
   public has<TEventName extends AllRemitterEventNames<TConfig>>(eventName?: TEventName): boolean;
-
   public has<TEventName extends AllRemitterEventNames<TConfig>>(eventName?: TEventName): boolean {
-    return eventName ? !!this._l?.get(eventName) : (this._l?.size as number) > 0;
+    return eventName !== undefined ? !!this._l?.[eventName] : this._c > 0;
   }
 
   /**
@@ -141,28 +221,27 @@ export class Remitter<TConfig = any> {
    * Remove a listener from the eventName.
    */
   public off<TEventName extends RemitterEventNames<TConfig>>(eventName: TEventName, listener: Fn): void;
-
-  /**
-   * @internal
-   */
+  /** @internal */
   public off<TEventName extends AllRemitterEventNames<TConfig>>(eventName: TEventName, listener: Fn): void;
-
   public off<TEventName extends AllRemitterEventNames<TConfig>>(eventName: TEventName, listener: Fn): void {
-    let listeners = this._l?.get(eventName);
-    if (listeners) {
-      listeners = remove(listeners, listener);
-      if (listeners) {
-        const onceListener = this._ol?.get(listener);
-        if (onceListener) {
-          listeners = remove(listeners, onceListener);
+    const head = this._l?.[eventName];
+    if (!head) {
+      return;
+    }
+    let emptied = false;
+    for (let cur: Sub | undefined = head; cur; ) {
+      const next: Sub | undefined = cur.n;
+      if (cur.f === listener) {
+        const d = cur.d;
+        if (this._u(cur)) {
+          emptied = true;
         }
+        d?.();
       }
-      if (size(listeners)) {
-        this._l!.set(eventName, listeners);
-      } else {
-        this._l!.delete(eventName);
-        this._ter();
-      }
+      cur = next;
+    }
+    if (emptied) {
+      this._ter();
     }
   }
 
@@ -185,7 +264,6 @@ export class Remitter<TConfig = any> {
    * @internal
    */
   public on(eventName: ANY_EVENT, listener: AnyRemitterListener<TConfig>): RemitterDisposer;
-
   /**
    * Add an `ERROR_EVENT` listener to receive unhandled subscriber errors.
    * @internal
@@ -213,20 +291,11 @@ export class Remitter<TConfig = any> {
     eventName: TEventName | ANY_EVENT,
     listener: RemitterListenerInternal<TConfig, TEventName>,
   ): RemitterDisposer {
-    const listeners = (this._l ||= new Map<AllRemitterEventNames<TConfig>, AdaptiveSet<Fn>>()).get(eventName);
-    const oldSize = size(listeners);
-    this._l.set(eventName, add(listeners, listener));
-
-    if (!oldSize && this._rl) {
-      for (const listener of this._rl) {
-        if (!listener.d && (listener.e === ANY_EVENT || this.has(listener.e) || this.has(ANY_EVENT))) {
-          this._sr(listener);
-        }
-      }
-    }
-
+    let sub: Sub | undefined = new Sub(this as unknown as RemitterInternal, eventName, listener, ++this._v);
+    this._add(sub);
     return () => {
-      this.off(eventName, listener);
+      sub?.dispose();
+      sub = undefined;
     };
   }
 
@@ -261,10 +330,9 @@ export class Remitter<TConfig = any> {
     eventName: TEventName | ANY_EVENT,
     listener: RemitterListenerInternal<TConfig, TEventName>,
   ): RemitterDisposer {
-    const off = abortable(() => this.off(eventName, onceListener));
-    const onceListener = ((eventData) => (off(), listener(eventData))) as RemitterListenerInternal<TConfig, TEventName>;
-    (this._ol ||= new WeakMap()).set(listener, onceListener);
-    this.on(eventName, onceListener);
+    const sub = new Sub(this as unknown as RemitterInternal, eventName, listener, ++this._v);
+    const off = (sub.d = abortable(sub));
+    this._add(sub);
     return off;
   }
 
@@ -302,10 +370,7 @@ export class Remitter<TConfig = any> {
     eventName: TEventName,
     start: (remitter: Remitter<TConfig>) => RemitterDisposer,
   ): RemitterDisposer;
-
-  /**
-   * @internal
-   */
+  /** @internal */
   public remit<TEventName extends AllRemitterEventNames<TConfig>>(
     eventName: TEventName,
     start: (remitter: Remitter<TConfig>) => RemitterDisposer,
@@ -314,17 +379,20 @@ export class Remitter<TConfig = any> {
     eventName: TEventName,
     start: (remitter: Remitter<TConfig>) => RemitterDisposer,
   ): RemitterDisposer {
-    const relayListener: RelayListener<TConfig> = {
-      e: eventName,
-      s: start,
-    };
-    this._rl = add(this._rl, relayListener);
-    if (eventName === ANY_EVENT ? this.has() : this.has(eventName) || this.has(ANY_EVENT)) {
-      this._sr(relayListener);
+    const relay: RelayListener<TConfig> = { e: eventName, s: start };
+    this._rl = this._rl ? [...this._rl, relay] : [relay];
+    if (this._a(eventName)) {
+      this._sr(relay);
     }
     return () => {
-      this._rl = remove(this._rl, relayListener);
-      this._er(relayListener);
+      if (relay.s) {
+        relay.s = undefined;
+        if (this._rl) {
+          const next = this._rl.filter((r) => r !== relay);
+          this._rl = next.length ? next : undefined;
+        }
+        this._er(relay);
+      }
     };
   }
 
@@ -340,89 +408,212 @@ export class Remitter<TConfig = any> {
     return this.remit(ANY_EVENT, start);
   }
 
-  /**
-   * @internal
-   * emit
-   */
-  private _m<TEventName extends AllRemitterEventNames<TConfig>>(event: TEventName, data: any): void {
-    const listeners = this._l?.get(event);
-    if (listeners) {
-      for (const listener of listeners) {
-        this._tc(listener, data);
+  /** @internal */
+  private _a(e: AllRemitterEventNames<TConfig>): boolean {
+    return e === ANY_EVENT ? this._c > 0 : this.has(e) || this.has(ANY_EVENT);
+  }
+
+  /** @internal */
+  private _del(e: PropertyKey): void {
+    const l = this._l!;
+    l[e] = undefined;
+    if (this._k - --this._c >= 16 && this._k >= this._c * 2) {
+      if (!this._c) {
+        this._l = undefined;
+        this._k = 0;
+      } else {
+        const next = new Events();
+        for (const k of Reflect.ownKeys(l)) {
+          if (l[k]) {
+            next[k] = l[k];
+          }
+        }
+        this._l = next;
+        this._k = this._c;
       }
     }
   }
 
-  /**
-   * @internal
-   * handle error
-   */
-  private _h = (e: unknown) => {
-    if (this.has(ERROR_EVENT)) {
-      this._m(ERROR_EVENT, e);
+  /** @internal */
+  private _kill(sub: Sub): void {
+    sub.f = sub.r = sub.d = undefined;
+    if (this._ec) {
+      sub.p = this._dead;
+      this._dead = sub;
+    } else {
+      sub.p = sub.n = undefined;
+    }
+  }
+
+  /** @internal */
+  private _u(sub: Sub): boolean {
+    const l = this._l!;
+    const e = sub.e;
+    const head = l[e]!;
+    let emptied = false;
+    if (head === sub) {
+      if (sub.n) {
+        sub.n.p = sub.p;
+        l[e] = sub.n;
+      } else {
+        this._del(e);
+        emptied = true;
+      }
+    } else {
+      const prev = sub.p!;
+      prev.n = sub.n;
+      (sub.n || head).p = prev;
+    }
+    this._kill(sub);
+    return emptied;
+  }
+
+  /** @internal */
+  private _ter(): void {
+    if (this._rl) {
+      for (const r of this._rl) {
+        if (r.d && !this._a(r.e)) {
+          this._er(r);
+        }
+      }
+    }
+  }
+
+  /** @internal */
+  private _add(sub: Sub): void {
+    const e = sub.e;
+    const l = (this._l ||= new Events());
+    const head = l[e];
+    if (head) {
+      const tail = head.p!;
+      tail.n = head.p = sub;
+      sub.p = tail;
+      return;
+    }
+    if (!(e in l)) {
+      this._k++;
+    }
+    l[e] = sub;
+    this._c++;
+    if (this._rl) {
+      for (const r of this._rl) {
+        if (r.s && !r.d && this._a(r.e)) {
+          this._sr(r);
+        }
+      }
+    }
+  }
+
+  /** @internal */
+  private _drop(head: Sub): void {
+    for (let cur: Sub | undefined = head; cur; ) {
+      const next: Sub | undefined = cur.n;
+      const d = cur.d;
+      this._kill(cur);
+      d?.();
+      cur = next;
+    }
+  }
+
+  /** @internal */
+  private _call(sub: Sub, data: any, isError?: boolean): void {
+    const fn = sub.f;
+    if (fn) {
+      const d = sub.d;
+      if (d) {
+        const emptied = this._u(sub);
+        d();
+        if (emptied) {
+          this._ter();
+        }
+      }
+      this._tc(fn, data, isError);
+    }
+  }
+
+  /** @internal */
+  private _m(head: Sub, data: any, isError?: boolean): void {
+    if (!head.n) {
+      this._call(head, data, isError);
+      return;
+    }
+    const maxV = head.p!.v;
+    this._ec++;
+    try {
+      for (let cur: Sub | undefined = head; cur && cur.v <= maxV; cur = cur.n) {
+        this._call(cur, data, isError);
+      }
+    } finally {
+      if (!--this._ec && this._dead) {
+        let cur: Sub | undefined = this._dead;
+        this._dead = undefined;
+        while (cur) {
+          const next: Sub | undefined = cur.p;
+          cur.p = cur.n = undefined;
+          cur = next;
+        }
+      }
+    }
+  }
+
+  /** @internal */
+  private _h(e: unknown, isError?: boolean): void {
+    const errHead = !isError && this._l?.[ERROR_EVENT];
+    if (errHead) {
+      this._m(errHead, e, true);
     } else {
       console.error(e);
     }
-  };
-
-  /**
-   * @internal
-   * start relay
-   */
-  private async _sr(listener: RelayListener) {
-    listener.d = this._tc(listener.s, this) || Promise.resolve();
   }
 
-  /**
-   * @internal
-   * end relay
-   */
-  private async _er(listener: RelayListener): Promise<void> {
-    const pDisposer = listener.d;
-    if (pDisposer) {
-      listener.d = null;
-      const disposer = isPromise(pDisposer) ? await pDisposer : pDisposer;
-      if (disposer) {
-        this._tc(disposer);
-      }
+  /** @internal */
+  private _sr(relay: RelayListener<TConfig>): void {
+    relay.d = STARTING;
+    const res = this._tc(relay.s!, this);
+    if (relay.d !== STARTING || !relay.s) {
+      this._dr(res);
+    } else {
+      relay.d = res || 1;
     }
   }
 
-  /**
-   * @internal
-   * try call
-   */
-  private _tc<TReturn = void>(fn: () => TReturn): Promise<TReturn | undefined>;
-  /**
-   * @internal
-   */
-  private _tc<TReturn = void, TArg = any>(fn: (arg: TArg) => TReturn, arg: TArg): Promise<TReturn | undefined>;
-  /**
-   * @internal
-   */
+  /** @internal */
+  private _er(relay: RelayListener<TConfig>): void {
+    const pDisposer = relay.d;
+    if (pDisposer) {
+      relay.d = null;
+      this._dr(pDisposer);
+    }
+  }
+
+  /** @internal */
+  private _dr(pDisposer: RelayDisposerState | void): void {
+    if (typeof pDisposer === "function") {
+      this._tc(pDisposer);
+    } else if (isPromise(pDisposer)) {
+      pDisposer.then((d) => this._dr(d));
+    }
+  }
+
+  /** @internal */
+  private _tc<TReturn = void>(fn: () => TReturn): Promise<TReturn | undefined> | TReturn | undefined;
+  /** @internal */
+  private _tc<TReturn = void, TArg = any>(
+    fn: (arg: TArg) => TReturn,
+    arg: TArg,
+    isError?: boolean,
+  ): Promise<TReturn | undefined> | TReturn | undefined;
+  /** @internal */
   private _tc<TReturn = void, TArg = any>(
     fn: (arg?: TArg) => Promise<TReturn> | TReturn,
     arg?: TArg,
+    isError?: boolean,
   ): Promise<TReturn | undefined | void> | TReturn | undefined {
     try {
       const p = fn(arg);
-      return isPromise(p) ? p.catch(this._h) : p;
+      return isPromise(p) ? p.catch((e) => this._h(e, isError)) : p;
     } catch (e) {
-      this._h(e);
-    }
-  }
-
-  /**
-   * @internal
-   * try stop all relay
-   */
-  private _ter() {
-    if (this._rl) {
-      for (const listener of this._rl) {
-        if (listener.d && (listener.e === ANY_EVENT ? !this.has() : !this.has(ANY_EVENT) && !this.has(listener.e))) {
-          this._er(listener);
-        }
-      }
+      this._h(e, isError);
     }
   }
 }

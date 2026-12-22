@@ -20,8 +20,8 @@ export default defineConfig([
   {
     ...shared,
     deps: {
-      alwaysBundle: ["@wopjs/disposable", "adaptive-set"],
-      onlyBundle: ["@wopjs/disposable", "adaptive-set"],
+      alwaysBundle: ["@wopjs/disposable"],
+      onlyBundle: ["@wopjs/disposable"],
     },
     outputOptions: {
       name: "remitter",

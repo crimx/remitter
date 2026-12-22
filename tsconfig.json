@@ -16,7 +16,8 @@
     "strict": true,
     "stripInternal": true,
     "target": "ESNext",
-    "types": ["node"]
+    "types": ["node"],
+    "useDefineForClassFields": false
   },
   "include": ["src/**/*", "test/**/*", "*.ts"]
 }
