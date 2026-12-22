@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.6.0](https://github.com/crimx/remitter/compare/v0.5.1...v0.6.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* duplicate `on()` registrations with the same listener now fire independently with isolated idempotent disposers instead of being deduplicated.
+* event storage now uses a null-prototype object instead of `Map`, so numeric keys and their string equivalents (e.g. `0` and `"0"`) map to the same event.
+* listeners added during an active `emit()` are no longer invoked during that same emit cycle.
+
+### Performance Improvements & Refactoring
+
+* **remitter:** replace `adaptive-set` and `Map` storage with a null-prototype event map and intrusive doubly-linked listener list ([8602cc1](https://github.com/crimx/remitter/commit/8602cc119a08d6af43484641fcf80ffeb6f9628a))
+
+### Bug Fixes
+
+* **remitter:** handle falsy event names (`""`, `0`) properly in `has()` and `clear()`, detach `once` abortable disposers on `off()`/`clear()`/`dispose()`, guard against infinite recursion in `onError`, and harden re-entrant `remit` lifecycle cleanup ([8602cc1](https://github.com/crimx/remitter/commit/8602cc119a08d6af43484641fcf80ffeb6f9628a))
+
 ## [0.5.1](https://github.com/crimx/remitter/compare/v0.5.0...v0.5.1) (2025-07-08)
 
 ## [0.5.0](https://github.com/crimx/remitter/compare/v0.4.6...v0.5.0) (2025-07-08)
