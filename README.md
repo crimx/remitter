@@ -8,7 +8,7 @@
 [![Build Status](https://github.com/crimx/remitter/actions/workflows/build.yml/badge.svg)](https://github.com/crimx/remitter/actions/workflows/build.yml)
 [![npm-version](https://img.shields.io/npm/v/remitter.svg)](https://www.npmjs.com/package/remitter)
 [![Coverage Status](https://img.shields.io/coverallsCoverage/github/crimx/remitter)](https://coveralls.io/github/crimx/remitter)
-[![minified-size](https://img.shields.io/bundlephobia/minzip/remitter)](https://bundlephobia.com/package/remitter)
+[![minified-size](https://deno.bundlejs.com/badge?q=remitter&treeshake=[*])](https://bundlejs.com/?q=remitter&treeshake=%5B*%5D)
 
 A tiny TypeScript friendly event emitter that supports lazy re-emitting events from other sources.
 
